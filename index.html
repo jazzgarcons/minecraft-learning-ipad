@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Minecraft風 3Dデモ</title>
+  <style>
+    /* 画面全体を使うための基本設定 */
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #111;
+      font-family: "Arial", sans-serif;
+      color: white;
+      touch-action: none;
+    }
+
+    /* キャンバスを画面いっぱいに表示 */
+    canvas {
+      display: block;
+    }
+
+    /* 操作説明を画面上に表示 */
+    #hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      background: rgba(20, 40, 80, 0.78);
+      padding: 12px 14px;
+      border-radius: 12px;
+      line-height: 1.5;
+      font-size: 14px;
+      pointer-events: none;
+      max-width: 300px;
+      z-index: 5;
+      border: 2px solid rgba(255, 255, 255, 0.22);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+    }
+
+    /* 十字線 */
+    #crosshair {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: 18px;
+      height: 18px;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      opacity: 0.95;
+      z-index: 4;
+    }
+
+    #crosshair::before,
+    #crosshair::after {
+      content: "";
+      position: absolute;
+      background: white;
+      border-radius: 999px;
+    }
+
+    #crosshair::before {
+      width: 2px;
+      height: 18px;
+      left: 8px;
+      top: 0;
+    }
+
+    #crosshair::after {
+      width: 18px;
+      height: 2px;
+      left: 0;
+      top: 8px;
+    }
+
+    /* タッチ操作用のオーバーレイ */
+    #touchControls {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 10;
+      display: none;
+    }
+
+    #joystickBase {
+      position: absolute;
+      left: 24px;
+      bottom: 24px;
+      width: 112px;
+      height: 112px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.45);
+      background: rgba(0, 0, 0, 0.25);
+      pointer-events: auto;
+      touch-action: none;
+    }
+
+    #joystickKnob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.85);
+      transform: translate(-50%, -50%);
+      box-shadow: 0 0 12px rgba(0, 0, 0, 0.3);
+    }
+
+    #lookArea {
+      position: absolute;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      width: 45%;
+      pointer-events: auto;
+      touch-action: none;
+    }
+
+    #actionButtons {
+      position: absolute;
+      right: 24px;
+      bottom: 24px;
+      display: flex;
+      gap: 12px;
+      pointer-events: auto;
+    }
+
+    #actionButtons button {
+      border: none;
+      border-radius: 999px;
+      padding: 14px 18px;
+      font-size: 16px;
+      font-weight: bold;
+      color: white;
+      background: linear-gradient(135deg, #ff7a59, #ff3d7a);
+      box-shadow: 0 6px 14px rgba(0, 0, 0, 0.25);
+      min-width: 78px;
+    }
+
+    #actionButtons button:nth-child(2) {
+      background: linear-gradient(135deg, #3ecf8e, #1aa8ff);
+    }
+
+    #actionButtons button:active {
+      transform: scale(0.96);
+    }
+
+    @media (hover: none) and (pointer: coarse) {
+      #touchControls {
+        display: block;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <strong>Minecraft風 3Dデモ</strong><br />
+    クリックで画面を固定して操作できます<br />
+    WASD: 移動 / マウス: 視点移動<br />
+    左クリック: ブロックを置く<br />
+    右クリック: ブロックを削除
+  </div>
+  <div id="crosshair"></div>
+  <div id="touchControls">
+    <div id="joystickBase">
+      <div id="joystickKnob"></div>
+    </div>
+    <div id="lookArea" aria-label="視点操作"></div>
+    <div id="actionButtons">
+      <button id="placeButton" type="button">置く</button>
+      <button id="jumpButton" type="button">ジャンプ</button>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <script>
+    // ------------------------------------------------------------------
+    // 1. 変数の準備
+    // ------------------------------------------------------------------
+    const scene = new THREE.Scene();
+    const clock = new THREE.Clock();
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 200);
+
+    // 操作状態
+    const keys = {};
+    let yaw = 0;
+    let pitch = 0;
+    let isPointerLocked = false;
+
+    // 音の再生に必要なもの
+    let audioContext = null;
+    let masterGain = null;
+    let bgmTimer = null;
+    let bgmEnabled = false;
+
+    // タッチ操作の状態をまとめて管理する
+    const touchState = {
+      moveX: 0,
+      moveZ: 0,
+      joystickActive: false,
+      joystickPointerId: null,
+      lookActive: false,
+      lookPointerId: null,
+      lookLastX: 0,
+      lookLastY: 0,
+    };
+
+    // ジャンプや落下のための変数
+    let playerVerticalVelocity = 0;
+    let isOnGround = true;
+    let jumpRequested = false;
+
+    // ブロックを管理するためのマップ
+    // キーは "x,y,z" という文字列にして、簡単に検索できるようにしています
+    const blocks = new Map();
+
+    // 3D空間に置くオブジェクトの親グループ
+    const blockGroup = new THREE.Group();
+    scene.add(blockGroup);
+
+    // ------------------------------------------------------------------
+    // 2. 初期化関数
+    // ------------------------------------------------------------------
+    function init() {
+      // レンダラーの設定
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.shadowMap.enabled = true;
+      document.body.appendChild(renderer.domElement);
+
+      // シーンの基本設定
+      scene.background = new THREE.Color(0x87ceeb);
+      scene.fog = new THREE.Fog(0x87ceeb, 40, 90);
+
+      // カメラの初期位置
+      camera.position.set(0, 8, 12);
+      camera.rotation.order = "YXZ";
+
+      // 環境光と方向光を追加して立体感を出す
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+      scene.add(ambientLight);
+
+      const sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
+      sunLight.position.set(20, 30, 10);
+      sunLight.castShadow = true;
+      scene.add(sunLight);
+
+      // 地面を作る
+      createGround();
+
+      // いくつかの地形ブロックを生成する
+      buildTerrain();
+
+      // 画面クリックでマウス固定を開始する
+      setupPointerLock();
+
+      // キーボード入力を受け取る
+      setupKeyboardEvents();
+
+      // マウス操作のイベントを登録する
+      setupMouseEvents();
+
+      // タッチ操作のイベントを登録する
+      setupTouchControls();
+
+      // 音の初期化と操作開始の準備をする
+      setupAudio();
+
+      // 画面サイズ変更に対応する
+      window.addEventListener("resize", onWindowResize);
+
+      // アニメーション開始
+      animate();
+    }
+
+    // ------------------------------------------------------------------
+    // 3. 地面・地形生成
+    // ------------------------------------------------------------------
+    function createGround() {
+      // 地面は大きな四角い板で作る
+      const groundGeometry = new THREE.BoxGeometry(100, 1, 100);
+      const groundMaterial = new THREE.MeshStandardMaterial({
+        color: 0x6ca84f,
+        roughness: 0.95,
+        metalness: 0.0,
+      });
+      const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+      ground.position.y = -0.5;
+      ground.receiveShadow = true;
+      scene.add(ground);
+    }
+
+    function buildTerrain() {
+      // ある範囲だけ地面のブロックを生成する
+      // x,z の位置に応じて高さを変えて、山や谷を作る
+      for (let x = -14; x <= 14; x++) {
+        for (let z = -14; z <= 14; z++) {
+          const height = getTerrainHeight(x, z);
+
+          for (let y = 0; y <= height; y++) {
+            addBlock(x, y, z, getBlockMaterialByHeight(x, y, z));
+          }
+        }
+      }
+    }
+
+    function getTerrainHeight(x, z) {
+      // 低めの地形を作るための簡単な関数
+      const waveA = Math.sin(x * 0.16) * 1.6;
+      const waveB = Math.cos(z * 0.12) * 1.2;
+      const waveC = Math.sin((x + z) * 0.08) * 0.7;
+      return Math.floor(2 + waveA + waveB + waveC);
+    }
+
+    function getBlockMaterialByHeight(x, y, z) {
+      // 位置によって色を変えて、カラフルな世界にする
+      const colors = [0x4ecdc4, 0x45b7d1, 0x96ceb4, 0xffd166, 0xff6b6b, 0x8e6cff, 0xff9f1c];
+      const index = Math.abs((x + y + z) % colors.length);
+      const color = colors[index];
+      return new THREE.MeshStandardMaterial({ color, roughness: 0.95 });
+    }
+
+    // ------------------------------------------------------------------
+    // 4. ブロック操作
+    // ------------------------------------------------------------------
+    function addBlock(x, y, z, material = null) {
+      // 同じ位置にブロックが既に存在する場合は追加しない
+      const key = getBlockKey(x, y, z);
+      if (blocks.has(key)) {
+        return;
+      }
+
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        material || new THREE.MeshStandardMaterial({ color: 0x5aa54a, roughness: 0.95 })
+      );
+      mesh.position.set(x, y, z);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+
+      // どの座標のブロックか分かるようにデータを持たせる
+      mesh.userData = { x, y, z };
+
+      blockGroup.add(mesh);
+      blocks.set(key, mesh);
+    }
+
+    function removeBlock(x, y, z) {
+      const key = getBlockKey(x, y, z);
+      const mesh = blocks.get(key);
+      if (!mesh) {
+        return;
+      }
+
+      blockGroup.remove(mesh);
+      blocks.delete(key);
+    }
+
+    function getBlockKey(x, y, z) {
+      return `${x},${y},${z}`;
+    }
+
+    // ------------------------------------------------------------------
+    // 5. 音と操作の初期化
+    // ------------------------------------------------------------------
+    function setupAudio() {
+      // ブラウザでは、ユーザー操作後でないと音を鳴らせないことがあるので
+      // 最初に画面をタップしたときに音を有効にする
+      const enableAudio = () => {
+        if (audioContext) {
+          return;
+        }
+        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        masterGain = audioContext.createGain();
+        masterGain.gain.value = 0.08;
+        masterGain.connect(audioContext.destination);
+        unlockAudio();
+      };
+
+      window.addEventListener("pointerdown", enableAudio, { once: true });
+      window.addEventListener("touchstart", enableAudio, { once: true });
+      window.addEventListener("keydown", enableAudio, { once: true });
+    }
+
+    function unlockAudio() {
+      if (!audioContext || bgmEnabled) {
+        return;
+      }
+      audioContext.resume();
+      bgmEnabled = true;
+      startBackgroundMusic();
+    }
+
+    function playSound(type) {
+      if (!audioContext || !masterGain) {
+        return;
+      }
+
+      const oscillator = audioContext.createOscillator();
+      const gainNode = audioContext.createGain();
+      oscillator.type = "sine";
+      oscillator.connect(gainNode);
+      gainNode.connect(masterGain);
+
+      if (type === "place") {
+        oscillator.frequency.setValueAtTime(660, audioContext.currentTime);
+        oscillator.frequency.exponentialRampToValueAtTime(880, audioContext.currentTime + 0.12);
+        gainNode.gain.setValueAtTime(0.04, audioContext.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.15);
+      } else if (type === "remove") {
+        oscillator.frequency.setValueAtTime(220, audioContext.currentTime);
+        oscillator.frequency.exponentialRampToValueAtTime(110, audioContext.currentTime + 0.16);
+        gainNode.gain.setValueAtTime(0.035, audioContext.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.18);
+      } else if (type === "jump") {
+        oscillator.frequency.setValueAtTime(440, audioContext.currentTime);
+        oscillator.frequency.exponentialRampToValueAtTime(660, audioContext.currentTime + 0.1);
+        gainNode.gain.setValueAtTime(0.03, audioContext.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.12);
+      }
+
+      oscillator.start();
+      oscillator.stop(audioContext.currentTime + 0.2);
+    }
+
+    function startBackgroundMusic() {
+      if (bgmTimer) {
+        return;
+      }
+
+      const melody = [261.63, 329.63, 392.0, 523.25, 392.0, 329.63, 261.63];
+      let step = 0;
+
+      bgmTimer = setInterval(() => {
+        if (!audioContext || !masterGain) {
+          return;
+        }
+
+        const oscillator = audioContext.createOscillator();
+        const gainNode = audioContext.createGain();
+        oscillator.type = "triangle";
+        oscillator.frequency.setValueAtTime(melody[step % melody.length], audioContext.currentTime);
+        gainNode.gain.setValueAtTime(0.008, audioContext.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.45);
+        oscillator.connect(gainNode);
+        gainNode.connect(masterGain);
+        oscillator.start();
+        oscillator.stop(audioContext.currentTime + 0.45);
+        step += 1;
+      }, 650);
+    }
+
+    // ------------------------------------------------------------------
+    // 6. マウス操作
+    // ------------------------------------------------------------------
+    function setupPointerLock() {
+      // キャンバスをクリックしたらマウス固定に入る
+      renderer.domElement.addEventListener("click", () => {
+        renderer.domElement.requestPointerLock();
+      });
+
+      // マウス固定の状態が変わったらフラグを更新する
+      document.addEventListener("pointerlockchange", () => {
+        isPointerLocked = document.pointerLockElement === renderer.domElement;
+      });
+    }
+
+    function setupMouseEvents() {
+      renderer.domElement.addEventListener("mousedown", (event) => {
+        // 画面固定中だけ操作を有効にする
+        if (!isPointerLocked) {
+          return;
+        }
+
+        // 左クリック: ブロックを置く
+        if (event.button === 0) {
+          placeBlockFromRaycaster();
+        }
+
+        // 右クリック: ブロックを削除する
+        if (event.button === 2) {
+          removeBlockFromRaycaster();
+        }
+      });
+
+      // 右クリックメニューを出さないようにする
+      renderer.domElement.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+      });
+    }
+
+    function placeBlockFromRaycaster() {
+      // カメラから画面中央に向けた光線を作る
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+      const intersects = raycaster.intersectObjects(blockGroup.children, false);
+
+      if (intersects.length === 0) {
+        return;
+      }
+
+      // 最初に当たったブロックの表面の法線を取得する
+      const hit = intersects[0];
+      const faceNormal = hit.face.normal.clone();
+      const targetPosition = hit.point.clone().add(faceNormal.multiplyScalar(0.5));
+
+      // 1マス単位に丸めてブロックの座標にする
+      const x = Math.round(targetPosition.x);
+      const y = Math.round(targetPosition.y);
+      const z = Math.round(targetPosition.z);
+
+      // 自分の位置の近くに置きすぎないようにする
+      const distance = camera.position.distanceTo(new THREE.Vector3(x, y, z));
+      if (distance > 8) {
+        return;
+      }
+
+      addBlock(x, y, z);
+      playSound("place");
+    }
+
+    function removeBlockFromRaycaster() {
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+      const intersects = raycaster.intersectObjects(blockGroup.children, false);
+
+      if (intersects.length === 0) {
+        return;
+      }
+
+      const hit = intersects[0];
+      const block = hit.object;
+      removeBlock(block.userData.x, block.userData.y, block.userData.z);
+      playSound("remove");
+    }
+
+    // ------------------------------------------------------------------
+    // 7. キーボード操作
+    // ------------------------------------------------------------------
+    function setupKeyboardEvents() {
+      document.addEventListener("keydown", (event) => {
+        keys[event.code] = true;
+      });
+
+      document.addEventListener("keyup", (event) => {
+        keys[event.code] = false;
+      });
+    }
+
+    function setupTouchControls() {
+      const joystickBase = document.getElementById("joystickBase");
+      const joystickKnob = document.getElementById("joystickKnob");
+      const lookArea = document.getElementById("lookArea");
+      const placeButton = document.getElementById("placeButton");
+      const jumpButton = document.getElementById("jumpButton");
+
+      function updateJoystickPosition(clientX, clientY) {
+        const rect = joystickBase.getBoundingClientRect();
+        const centerX = rect.left + rect.width / 2;
+        const centerY = rect.top + rect.height / 2;
+        const dx = clientX - centerX;
+        const dy = clientY - centerY;
+        const distance = Math.min(40, Math.hypot(dx, dy));
+        const angle = Math.atan2(dy, dx);
+        const movedX = Math.cos(angle) * distance;
+        const movedY = Math.sin(angle) * distance;
+
+        joystickKnob.style.transform = `translate(${movedX - 22}px, ${movedY - 22}px)`;
+        touchState.moveX = Math.max(-1, Math.min(1, movedX / 40));
+        touchState.moveZ = Math.max(-1, Math.min(1, -movedY / 40));
+      }
+
+      function resetJoystick() {
+        joystickKnob.style.transform = "translate(-50%, -50%)";
+        touchState.moveX = 0;
+        touchState.moveZ = 0;
+        touchState.joystickActive = false;
+        touchState.joystickPointerId = null;
+      }
+
+      joystickBase.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        touchState.joystickActive = true;
+        touchState.joystickPointerId = event.pointerId;
+        joystickBase.setPointerCapture(event.pointerId);
+        updateJoystickPosition(event.clientX, event.clientY);
+      });
+
+      joystickBase.addEventListener("pointermove", (event) => {
+        if (!touchState.joystickActive || event.pointerId !== touchState.joystickPointerId) {
+          return;
+        }
+        updateJoystickPosition(event.clientX, event.clientY);
+      });
+
+      joystickBase.addEventListener("pointerup", resetJoystick);
+      joystickBase.addEventListener("pointercancel", resetJoystick);
+
+      lookArea.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        touchState.lookActive = true;
+        touchState.lookPointerId = event.pointerId;
+        touchState.lookLastX = event.clientX;
+        touchState.lookLastY = event.clientY;
+        lookArea.setPointerCapture(event.pointerId);
+      });
+
+      lookArea.addEventListener("pointermove", (event) => {
+        if (!touchState.lookActive || event.pointerId !== touchState.lookPointerId) {
+          return;
+        }
+        const deltaX = event.clientX - touchState.lookLastX;
+        const deltaY = event.clientY - touchState.lookLastY;
+        touchState.lookLastX = event.clientX;
+        touchState.lookLastY = event.clientY;
+        updateCameraRotation(deltaX, deltaY);
+      });
+
+      lookArea.addEventListener("pointerup", () => {
+        touchState.lookActive = false;
+        touchState.lookPointerId = null;
+      });
+      lookArea.addEventListener("pointercancel", () => {
+        touchState.lookActive = false;
+        touchState.lookPointerId = null;
+      });
+
+      placeButton.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        placeBlockFromRaycaster();
+      });
+
+      jumpButton.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        jumpRequested = true;
+      });
+    }
+
+    function updateCameraRotation(deltaX, deltaY) {
+      yaw -= deltaX * 0.005;
+      pitch -= deltaY * 0.005;
+      pitch = Math.max(-Math.PI / 2 + 0.1, Math.min(Math.PI / 2 - 0.1, pitch));
+
+      camera.rotation.order = "YXZ";
+      camera.rotation.y = yaw;
+      camera.rotation.x = pitch;
+    }
+
+    function updatePlayerMovement(deltaTime) {
+      const isTouchDevice = window.matchMedia("(hover: none) and (pointer: coarse)").matches || "ontouchstart" in window;
+      if (!isPointerLocked && !isTouchDevice) {
+        return;
+      }
+
+      const speed = 8 * deltaTime;
+      const forward = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+      const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+
+      const moveInput = new THREE.Vector3(0, 0, 0);
+      if (keys["KeyW"]) moveInput.z += 1;
+      if (keys["KeyS"]) moveInput.z -= 1;
+      if (keys["KeyA"]) moveInput.x -= 1;
+      if (keys["KeyD"]) moveInput.x += 1;
+      moveInput.x += touchState.moveX;
+      moveInput.z += touchState.moveZ;
+
+      if (moveInput.lengthSq() > 0) {
+        moveInput.normalize();
+      }
+
+      const movement = forward.multiplyScalar(moveInput.z).add(right.multiplyScalar(moveInput.x));
+      if (movement.lengthSq() > 0) {
+        movement.normalize().multiplyScalar(speed);
+        camera.position.add(movement);
+      }
+
+      if (jumpRequested && isOnGround) {
+        playerVerticalVelocity = 7.5;
+        isOnGround = false;
+        jumpRequested = false;
+        playSound("jump");
+      }
+
+      playerVerticalVelocity -= 20 * deltaTime;
+      camera.position.y += playerVerticalVelocity * deltaTime;
+
+      // 空中に浮かないように地面の高さに合わせる
+      const groundHeight = getTerrainHeight(Math.round(camera.position.x), Math.round(camera.position.z)) + 1.8;
+      if (camera.position.y < groundHeight) {
+        camera.position.y = groundHeight;
+        playerVerticalVelocity = 0;
+        isOnGround = true;
+      } else {
+        isOnGround = false;
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // 8. マウス視点
+    // ------------------------------------------------------------------
+    function handleMouseMove(event) {
+      if (!isPointerLocked) {
+        return;
+      }
+
+      yaw -= event.movementX * 0.0025;
+      pitch -= event.movementY * 0.0025;
+      pitch = Math.max(-Math.PI / 2 + 0.1, Math.min(Math.PI / 2 - 0.1, pitch));
+
+      camera.rotation.order = "YXZ";
+      camera.rotation.y = yaw;
+      camera.rotation.x = pitch;
+    }
+
+    document.addEventListener("mousemove", handleMouseMove);
+
+    // ------------------------------------------------------------------
+    // 9. アニメーションと描画
+    // ------------------------------------------------------------------
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const deltaTime = clock.getDelta();
+      updatePlayerMovement(deltaTime);
+      renderer.render(scene, camera);
+    }
+
+    function onWindowResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    // ------------------------------------------------------------------
+    // 9. 実行
+    // ------------------------------------------------------------------
+    init();
+  </script>
+</body>
+</html>
