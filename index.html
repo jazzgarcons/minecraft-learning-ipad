@@ -521,7 +521,7 @@
         audioReady = true;
         audioContext = new (window.AudioContext || window.webkitAudioContext)();
         masterGain = audioContext.createGain();
-        masterGain.gain.value = 0.28;
+        masterGain.gain.value = 1.4;
         masterGain.connect(audioContext.destination);
         audioContext.resume();
         bgmEnabled = true;
@@ -579,7 +579,18 @@
         return;
       }
 
-      const melody = [261.63, 329.63, 392.0, 523.25, 392.0, 329.63, 261.63];
+      const notes = [
+        392.0, 329.63, 329.63, null,
+        349.23, 293.66, 293.66, null,
+        261.63, 293.66, 329.63, 349.23, 392.0, 392.0, 392.0, null,
+        392.0, 329.63, 329.63, null,
+        349.23, 293.66, 293.66, null,
+        261.63, 329.63, 392.0, 392.0, 329.63, 329.63, 329.63, null,
+        293.66, 293.66, 293.66, 293.66, 293.66, 329.63, 349.23, null,
+        329.63, 329.63, 329.63, 329.63, 329.63, 349.23, 392.0, null,
+        392.0, 329.63, 329.63, 329.63, 349.23, 293.66, 293.66, 293.66, 261.63, 329.63, 392.0, 392.0, 329.63, 329.63, 329.63, null,
+      ];
+      const rhythm = notes.map(() => 0.35);
       let step = 0;
 
       bgmTimer = setInterval(() => {
@@ -587,18 +598,24 @@
           return;
         }
 
-        const oscillator = audioContext.createOscillator();
-        const gainNode = audioContext.createGain();
-        oscillator.type = "triangle";
-        oscillator.frequency.setValueAtTime(melody[step % melody.length], audioContext.currentTime);
-        gainNode.gain.setValueAtTime(0.006, audioContext.currentTime);
-        gainNode.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.5);
-        oscillator.connect(gainNode);
-        gainNode.connect(masterGain);
-        oscillator.start();
-        oscillator.stop(audioContext.currentTime + 0.5);
+        const note = notes[step % notes.length];
+        const duration = rhythm[step % rhythm.length];
+
+        if (note !== null) {
+          const oscillator = audioContext.createOscillator();
+          const gainNode = audioContext.createGain();
+          oscillator.type = "triangle";
+          oscillator.frequency.setValueAtTime(note, audioContext.currentTime);
+          gainNode.gain.setValueAtTime(0.02, audioContext.currentTime);
+          gainNode.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + duration);
+          oscillator.connect(gainNode);
+          gainNode.connect(masterGain);
+          oscillator.start();
+          oscillator.stop(audioContext.currentTime + duration);
+        }
+
         step += 1;
-      }, 650);
+      }, 350);
     }
 
     // ------------------------------------------------------------------
@@ -718,7 +735,7 @@
 
         joystickKnob.style.transform = `translate(${movedX - 22}px, ${movedY - 22}px)`;
         touchState.moveX = Math.max(-1, Math.min(1, movedX / 40));
-        touchState.moveZ = Math.max(-1, Math.min(1, -movedY / 40));
+        touchState.moveZ = Math.max(-1, Math.min(1, movedY / 40));
       }
 
       function resetJoystick() {
